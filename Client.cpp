@@ -1,63 +1,86 @@
 #include"Client.h"
 
-static void recvData(SOCKET& s)
+std::atomic<bool> atStop = { false };
+
+static void recvData(SOCKET s)
 {
-	char szBuffer[iPacketSize] = {};
-	while (1)
-	{
-		ZeroMemory(szBuffer, sizeof szBuffer);
-		int iRecv = { recv(s, szBuffer, sizeof szBuffer, 0) };
-		if (!iRecv)
-		{
-			std::cout << "Server Disconnect" << std::endl;
-			break;
-		}
-		else if (iRecv == SOCKET_ERROR)
-		{
-			int iError = { WSAGetLastError() };
-			if (iError == WSAECONNRESET)
-				std::cout << "Server Disconnect" << std::endl;
-			else std::cout << "recv error : " << iError << std::endl;
-			break;
-		}
-		std::cout << std::endl << "Server : " << szBuffer << std::endl << "Message : ";
-	}
-	closesocket(s);
+	std::string strMessage;
+	while (recvPacket(s, strMessage))
+		std::cout << std::endl << "Server : " << strMessage << "Message or exit : " << std::endl;
+	std::cout << "Server disconnected" << std::endl;
+	atStop.store(true);
 }
 
 int main()
 {
-	char szIP[iPacketSize] = {}, szName[iPacketSize] = {};
-
-
+	std::string strName, strIP;
 	std::cout << "Name : ";
-	std::cin >> szName;
+	std::getline(std::cin, strName);
 	std::cout << "IP : ";
-	std::cin >> szIP;
+	std::getline(std::cin, strIP);
 
-	WSADATA wsa;
-	if (WSAStartup(MAKEWORD(2, 2), &wsa))
-		assert(false && "WSAStartup Error");
-
-	SOCKET server = { socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) };
-
-	SOCKADDR_IN addr = { 0 };
-	addr.sin_addr.s_addr = { inet_addr(szIP) };
-	addr.sin_port = { iPort };
-	addr.sin_family = { AF_INET };
-
-	while (connect(server, (SOCKADDR*)&addr, sizeof addr));
-	send(server, szName, sizeof szName, 0);	//send name
-
-	std::thread(recvData, std::ref(server)).detach();
-
-	std::cin.ignore((std::numeric_limits<std::streamsize>::max)(), '\n');
-
-	while (1)
+	WSADATA wsa{};
+	if (WSAStartup(MAKEWORD(2, 2), &wsa))							// start Winsock
 	{
-		ZeroMemory(szName, sizeof szName);
-		std::cout << "Message : ";
-		std::cin.getline(szName, iPacketSize);
-		send(server, szName, sizeof szName, 0);
+		std::cout << "WSAStartup Error" << std::endl;
+		return 1;
 	}
+
+	SOCKET server = { socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) };	// make socket which is IPv4, stream, tcp protocol
+	if (server == INVALID_SOCKET)
+	{
+		std::cout << "Socket Error" << std::endl;
+		WSACleanup();
+		return 1;
+	}
+
+	SOCKADDR_IN addr{};
+	addr.sin_port = { htons(iPort) };								// What program
+	addr.sin_family = { AF_INET };									// IPv4
+	if (inet_pton(AF_INET, strIP.c_str(), &addr.sin_addr) != 1)
+	{
+		std::cout << "Invalid IP" << std::endl;
+		closesocket(server);
+		WSACleanup();
+		return 1;
+	}
+
+	// TCP : connect -> send/recv
+	// Socket : handle in TCP/IP
+
+	if (connect(server, reinterpret_cast<SOCKADDR*>(&addr), sizeof(addr)) == SOCKET_ERROR)
+	{
+		std::cout << "Connect error : " << WSAGetLastError() << std::endl;
+		closesocket(server);
+		WSACleanup();
+		return 1;
+	}
+
+	if (!sendPacket(server, strName))
+	{
+		std::cout << "Failed to send name " << std::endl;
+		closesocket(server);
+		WSACleanup();
+		return 1;
+	}
+
+	std::thread RT(recvData, server);	//RecvThread
+	
+	std::string strMessage;
+
+	while (!atStop.load())
+	{
+		std::cout << "Message or exit : ";
+		if (!getline(std::cin, strMessage))
+			break;
+		if (strMessage == "exit")
+			break;
+		if (!sendPacket(server, strMessage))
+			break;
+	}
+	shutdown(server, SD_BOTH);
+	if (RT.joinable())
+		RT.join();
+	closesocket(server);
+	WSACleanup();
 }
